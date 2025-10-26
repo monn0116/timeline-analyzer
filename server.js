@@ -19,6 +19,32 @@ const db = new sqlite3.Database('./timeline.db', (err) => {
     }
 });
 
+function ensureEntity(table, name, callback) {
+    if (!name) {
+        return callback(null, null);
+    }
+
+    const selectQuery = `SELECT id FROM ${table} WHERE name = ?`;
+    const insertQuery = `INSERT INTO ${table} (name) VALUES (?)`;
+
+    db.get(selectQuery, [name], (selectErr, row) => {
+        if (selectErr) {
+            return callback(selectErr);
+        }
+
+        if (row) {
+            return callback(null, row.id);
+        }
+
+        db.run(insertQuery, [name], function(insertErr) {
+            if (insertErr) {
+                return callback(insertErr);
+            }
+            callback(null, this.lastID);
+        });
+    });
+}
+
 function initDatabase() {
     db.serialize(() => {
         db.run(`CREATE TABLE IF NOT EXISTS persons (
@@ -135,57 +161,36 @@ app.get('/api/events', (req, res) => {
 
 app.post('/api/events', (req, res) => {
     const { time, person, location, action } = req.body;
-    
-    db.serialize(() => {
-        let personId, locationId;
-        
-        db.get('SELECT id FROM persons WHERE name = ?', [person], (err, personRow) => {
-            if (err) {
-                res.status(500).json({ error: err.message });
+
+    if (!time || !action) {
+        res.status(400).json({ error: 'time と action は必須です' });
+        return;
+    }
+
+    ensureEntity('persons', person, (personErr, personId) => {
+        if (personErr) {
+            res.status(500).json({ error: personErr.message });
+            return;
+        }
+
+        ensureEntity('locations', location, (locationErr, locationId) => {
+            if (locationErr) {
+                res.status(500).json({ error: locationErr.message });
                 return;
             }
-            
-            if (personRow) {
-                personId = personRow.id;
-            } else {
-                db.run('INSERT INTO persons (name) VALUES (?)', [person], function(err) {
-                    if (err) {
-                        res.status(500).json({ error: err.message });
+
+            db.run(
+                'INSERT INTO events (time, person_id, location_id, action) VALUES (?, ?, ?, ?)',
+                [time, personId, locationId, action],
+                function(eventErr) {
+                    if (eventErr) {
+                        res.status(500).json({ error: eventErr.message });
                         return;
                     }
-                    personId = this.lastID;
-                });
-            }
-            
-            db.get('SELECT id FROM locations WHERE name = ?', [location], (err, locationRow) => {
-                if (err) {
-                    res.status(500).json({ error: err.message });
-                    return;
+
+                    res.json({ id: this.lastID, time, person, location, action });
                 }
-                
-                if (locationRow) {
-                    locationId = locationRow.id;
-                } else {
-                    db.run('INSERT INTO locations (name) VALUES (?)', [location], function(err) {
-                        if (err) {
-                            res.status(500).json({ error: err.message });
-                            return;
-                        }
-                        locationId = this.lastID;
-                    });
-                }
-                
-                setTimeout(() => {
-                    db.run('INSERT INTO events (time, person_id, location_id, action) VALUES (?, ?, ?, ?)', 
-                           [time, personId, locationId, action], function(err) {
-                        if (err) {
-                            res.status(500).json({ error: err.message });
-                            return;
-                        }
-                        res.json({ id: this.lastID, time, person, location, action });
-                    });
-                }, 100);
-            });
+            );
         });
     });
 });
@@ -193,39 +198,36 @@ app.post('/api/events', (req, res) => {
 app.put('/api/events/:id', (req, res) => {
     const { id } = req.params;
     const { time, person, location, action } = req.body;
-    
-    db.serialize(() => {
-        let personId, locationId;
-        
-        db.get('SELECT id FROM persons WHERE name = ?', [person], (err, personRow) => {
-            if (!personRow) {
-                db.run('INSERT INTO persons (name) VALUES (?)', [person], function(err) {
-                    personId = this.lastID;
-                });
-            } else {
-                personId = personRow.id;
+
+    if (!time || !action) {
+        res.status(400).json({ error: 'time と action は必須です' });
+        return;
+    }
+
+    ensureEntity('persons', person, (personErr, personId) => {
+        if (personErr) {
+            res.status(500).json({ error: personErr.message });
+            return;
+        }
+
+        ensureEntity('locations', location, (locationErr, locationId) => {
+            if (locationErr) {
+                res.status(500).json({ error: locationErr.message });
+                return;
             }
-            
-            db.get('SELECT id FROM locations WHERE name = ?', [location], (err, locationRow) => {
-                if (!locationRow) {
-                    db.run('INSERT INTO locations (name) VALUES (?)', [location], function(err) {
-                        locationId = this.lastID;
-                    });
-                } else {
-                    locationId = locationRow.id;
+
+            db.run(
+                'UPDATE events SET time = ?, person_id = ?, location_id = ?, action = ? WHERE id = ?',
+                [time, personId, locationId, action, id],
+                function(updateErr) {
+                    if (updateErr) {
+                        res.status(500).json({ error: updateErr.message });
+                        return;
+                    }
+
+                    res.json({ id, time, person, location, action });
                 }
-                
-                setTimeout(() => {
-                    db.run('UPDATE events SET time = ?, person_id = ?, location_id = ?, action = ? WHERE id = ?',
-                           [time, personId, locationId, action, id], function(err) {
-                        if (err) {
-                            res.status(500).json({ error: err.message });
-                            return;
-                        }
-                        res.json({ id, time, person, location, action });
-                    });
-                }, 100);
-            });
+            );
         });
     });
 });
